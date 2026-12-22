@@ -16,8 +16,6 @@ class RemoteSocketMux(
     private val tag = "RemoteSocketMux"
     private val pool = Executors.newCachedThreadPool()
     private val sockets = ConcurrentHashMap<Int, Socket>()
-    @Volatile
-    private var udpSocket: DatagramSocket? = null
 
     fun onFrame(bytes: ByteArray) {
         try {
@@ -26,7 +24,7 @@ class RemoteSocketMux(
                 FrameType.CONNECT -> handleConnect(frame.streamId, String(frame.payload))
                 FrameType.DATA -> handleData(frame.streamId, frame.payload)
                 FrameType.CLOSE -> closeStream(frame.streamId)
-                FrameType.UDP -> handleUdp(frame.payload)
+                FrameType.UDP -> handleUdp(frame.streamId, frame.payload)
             }
         } catch (t: Throwable) {
             Log.e(tag, "onFrame error: ${t.message}")
@@ -77,7 +75,7 @@ class RemoteSocketMux(
     private fun readFromSocket(streamId: Int, input: InputStream) {
         try {
             pool.execute {
-                val buffer = ByteArray(7000)
+                val buffer = ByteArray(1400)
                 try {
                     while (true) {
                         val read = input.read(buffer)
@@ -102,43 +100,28 @@ class RemoteSocketMux(
         }
     }
 
-    private fun handleUdp(payload: ByteArray) {
+    private fun handleUdp(clientPort: Int, payload: ByteArray) {
         val (host, port, data) = FrameCodec.decodeUdp(payload) ?: return
         try {
             pool.execute {
+                var ds: DatagramSocket? = null
                 try {
-                    if (udpSocket == null || udpSocket!!.isClosed) {
-                        val ds = DatagramSocket()
-                        udpSocket = ds
-                        listenUdp(ds)
-                    }
-                    udpSocket!!.send(
-                        DatagramPacket(data, data.size, InetAddress.getByName(host), port)
+                    ds = DatagramSocket()
+                    ds.soTimeout = 5000
+                    val addr = InetAddress.getByName(host)
+                    ds.send(DatagramPacket(data, data.size, addr, port))
+                    val buf = ByteArray(65535)
+                    val packet = DatagramPacket(buf, buf.size)
+                    ds.receive(packet)
+                    val reply = FrameCodec.encodeUdp(
+                        packet.address.hostAddress ?: "0.0.0.0",
+                        packet.port,
+                        packet.data.copyOf(packet.length)
                     )
-                } catch (t: Throwable) {
-                    Log.e(tag, "UDP send error: ${t.message}")
-                }
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private fun listenUdp(socket: DatagramSocket) {
-        try {
-            pool.execute {
-                val buf = ByteArray(65535)
-                while (!socket.isClosed) {
-                    try {
-                        val packet = DatagramPacket(buf, buf.size)
-                        socket.receive(packet)
-                        val reply = FrameCodec.encodeUdp(
-                            packet.address.hostAddress ?: "0.0.0.0",
-                            packet.port,
-                            packet.data.copyOf(packet.length)
-                        )
-                        sendFrame(FrameCodec.encode(Frame(FrameType.UDP, 0, reply)))
-                    } catch (_: Throwable) {
-                        break
-                    }
+                    sendFrame(FrameCodec.encode(Frame(FrameType.UDP, clientPort, reply)))
+                } catch (_: Throwable) {
+                } finally {
+                    try { ds?.close() } catch (_: Throwable) {}
                 }
             }
         } catch (_: Throwable) {}
@@ -149,8 +132,6 @@ class RemoteSocketMux(
             sockets.values.forEach { try { it.close() } catch (_: Throwable) {} }
         } catch (_: Throwable) {}
         sockets.clear()
-        try { udpSocket?.close() } catch (_: Throwable) {}
-        udpSocket = null
         try { pool.shutdownNow() } catch (_: Throwable) {}
     }
 }
