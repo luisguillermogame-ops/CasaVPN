@@ -37,76 +37,103 @@ class TabletHomeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
-                isRunning = true
-                status = "Iniciando Tablet..."
-                startForegroundCompat("Iniciando Tablet...")
-                acquireWakeLock()
-                startBridge(currentRoom)
+        try {
+            when (intent?.action) {
+                ACTION_START -> {
+                    currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
+                    isRunning = true
+                    status = "Iniciando Tablet..."
+                    startForegroundCompat("Iniciando Tablet...")
+                    acquireWakeLock()
+                    startBridge(currentRoom)
+                }
+                ACTION_ARM_WIFI -> {
+                    currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
+                    val ssid = intent.getStringExtra(EXTRA_WIFI_SSID) ?: "MiCasa"
+                    isRunning = true
+                    status = "Esperando Wi-Fi «$ssid»..."
+                    startForegroundCompat("Esperando Wi-Fi de casa...")
+                    acquireWakeLock()
+                    armWifiAutoStart(ssid)
+                }
+                ACTION_STOP -> stopBridgeAndSelf()
             }
-            ACTION_ARM_WIFI -> {
-                currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
-                val ssid = intent.getStringExtra(EXTRA_WIFI_SSID) ?: "MiCasa"
-                isRunning = true
-                status = "Esperando Wi-Fi «$ssid»..."
-                startForegroundCompat("Esperando Wi-Fi de casa...")
-                acquireWakeLock()
-                armWifiAutoStart(ssid)
-            }
-            ACTION_STOP -> stopBridgeAndSelf()
+        } catch (t: Throwable) {
+            status = "Error servicio: ${t.message ?: t.javaClass.simpleName}"
+            isRunning = false
+            try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+            stopSelf()
         }
         return START_STICKY
     }
 
     private fun armWifiAutoStart(ssid: String) {
-        cleanupBridgeOnly()
-        wifiHelper?.stop()
-        wifiHelper = WifiAutoStartHelper(
-            context = this,
-            targetSsid = ssid,
-            delayMillis = 60_000L,
-            onReadyToStart = {
-                if (isRunning) startBridge(currentRoom)
-            },
-            onStatus = { s -> status = s }
-        ).also { it.start() }
+        try {
+            cleanupBridgeOnly()
+            wifiHelper?.stop()
+            wifiHelper = WifiAutoStartHelper(
+                context = this,
+                targetSsid = ssid,
+                delayMillis = 60_000L,
+                onReadyToStart = {
+                    try {
+                        if (isRunning) startBridge(currentRoom)
+                    } catch (t: Throwable) {
+                        status = "Error auto-inicio: ${t.message ?: t.javaClass.simpleName}"
+                    }
+                },
+                onStatus = { s -> status = s }
+            ).also { it.start() }
+        } catch (t: Throwable) {
+            status = "Error Wi-Fi auto: ${t.message ?: t.javaClass.simpleName}"
+        }
     }
 
     private fun startBridge(room: String) {
-        cleanupBridgeOnly()
+        try {
+            cleanupBridgeOnly()
 
-        status = "Iniciando Tablet..."
-        mux = RemoteSocketMux { bytes -> bridge?.send(bytes) }
-        bridge = WebRtcBridge(
-            context = this,
-            roomId = room,
-            isInitiator = false,
-            onChannelOpen = { _ ->
-                status = "Conectado al celular"
-                updateNotification("Conectado al celular")
-            },
-            onFrame = { bytes -> mux?.onFrame(bytes) },
-            onStatus = { s -> status = s }
-        ).also { it.start() }
+            status = "Iniciando Tablet..."
+            mux = RemoteSocketMux { bytes ->
+                try { bridge?.send(bytes) } catch (_: Throwable) {}
+            }
+            bridge = WebRtcBridge(
+                context = this,
+                roomId = room,
+                isInitiator = false,
+                onChannelOpen = { _ ->
+                    status = "Conectado al celular"
+                    try { updateNotification("Conectado al celular") } catch (_: Throwable) {}
+                },
+                onFrame = { bytes ->
+                    try { mux?.onFrame(bytes) } catch (_: Throwable) {}
+                },
+                onStatus = { s -> status = s }
+            ).also {
+                try { it.start() } catch (t: Throwable) {
+                    status = "Error arranque WebRTC: ${t.message ?: t.javaClass.simpleName}"
+                }
+            }
+        } catch (t: Throwable) {
+            status = "Error bridge: ${t.message ?: t.javaClass.simpleName}"
+        }
     }
 
     private fun cleanupBridgeOnly() {
-        try { bridge?.stop() } catch (_: Exception) {}
+        try { bridge?.stop() } catch (_: Throwable) {}
         bridge = null
-        try { mux?.stop() } catch (_: Exception) {}
+        try { mux?.stop() } catch (_: Throwable) {}
         mux = null
     }
 
     private fun stopBridgeAndSelf() {
-        wifiHelper?.stop()
+        try { wifiHelper?.stop() } catch (_: Throwable) {}
         wifiHelper = null
         cleanupBridgeOnly()
         releaseWakeLock()
         status = "Detenido"
         isRunning = false
-        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
         stopSelf()
     }
 
@@ -116,36 +143,42 @@ class TabletHomeService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CasaVPN:TabletWakeLock").apply {
-            setReferenceCounted(false)
-            acquire(12 * 60 * 60 * 1000L)
-        }
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CasaVPN:TabletWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(12 * 60 * 60 * 1000L)
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun releaseWakeLock() {
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         wakeLock = null
     }
 
     private fun startForegroundCompat(text: String) {
-        val notif = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this, 2, notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(2, notif)
-        }
+        try {
+            val notif = buildNotification(text)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceCompat.startForeground(
+                    this, 2, notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(2, notif)
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun updateNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(2, buildNotification(text))
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(2, buildNotification(text))
+        } catch (_: Throwable) {}
     }
 
     private fun buildNotification(text: String): Notification {
