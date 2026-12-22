@@ -2,6 +2,7 @@ package com.example.casavpn.bridge
 
 import org.eclipse.paho.client.mqttv3.IMqttActionListener
 import org.eclipse.paho.client.mqttv3.IMqttToken
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
@@ -40,7 +41,7 @@ class SignalClient(
                 override fun messageArrived(t: String?, message: MqttMessage?) {
                     handleMessage(message)
                 }
-                override fun deliveryComplete(token: IMqttToken?) {}
+                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
             })
 
             val opts = MqttConnectOptions().apply {
