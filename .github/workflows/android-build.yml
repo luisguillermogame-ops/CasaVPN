@@ -1,4 +1,4 @@
-name: Build CasaVPN Debug APK
+name: Build CasaVPN Release APK
 
 on:
   push:
@@ -23,12 +23,28 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Compilar APK Debug
-        run: gradle assembleDebug --stacktrace
+      - name: Decodificar keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/casa-release.jks"
+
+      - name: Compilar APK Release
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/casa-release.jks
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Verificar firma
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK"
 
       - name: Subir APK como artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: casavpn-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: casavpn-release-apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 30
