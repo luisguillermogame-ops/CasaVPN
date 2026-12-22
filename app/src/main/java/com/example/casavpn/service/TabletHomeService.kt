@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.casavpn.bridge.RemoteSocketMux
 import com.example.casavpn.bridge.WebRtcBridge
-import com.example.casavpn.bridge.WifiAutoStartHelper
+import com.example.casavpn.bridge.NetAutoStartHelper
 
 class TabletHomeService : Service() {
     companion object {
@@ -31,7 +31,7 @@ class TabletHomeService : Service() {
     private var bridge: WebRtcBridge? = null
     private var mux: RemoteSocketMux? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiHelper: WifiAutoStartHelper? = null
+    private var wifiHelper: NetAutoStartHelper? = null
     private var currentRoom: String = "micasa-1234"
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -71,8 +71,9 @@ class TabletHomeService : Service() {
         try {
             cleanupBridgeOnly()
             wifiHelper?.stop()
-            wifiHelper = WifiAutoStartHelper(
+            wifiHelper = NetAutoStartHelper(
                 context = this,
+                requireSsid = true,
                 targetSsid = ssid,
                 delayMillis = 60_000L,
                 onReadyToStart = {

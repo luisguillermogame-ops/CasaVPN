@@ -44,7 +44,7 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
     ) { result ->
         vm.setWaitingPermission(false)
         if (result.resultCode == Activity.RESULT_OK) {
-            vm.iniciar()
+            if (vm.state.value.autoStart) vm.armarAutoInicio() else vm.iniciar()
         }
     }
 
@@ -55,6 +55,16 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
+
+    fun pedirYArrancar() {
+        val prep = VpnService.prepare(context)
+        if (prep != null) {
+            vm.setWaitingPermission(true)
+            vpnPermissionLauncher.launch(prep)
+        } else {
+            vm.iniciar()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -99,21 +109,25 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
                 singleLine = true,
                 enabled = !s.running
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(
-                    checked = s.autoStartWifi,
-                    onCheckedChange = { checked ->
-                        vm.setAutoStartWifi(checked)
-                        if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                        locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                    },
-                    enabled = !s.running
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Auto-iniciar al conectar Wi-Fi (60 s)")
-            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = s.autoStart,
+                onCheckedChange = { checked ->
+                    vm.setAutoStart(checked)
+                    if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                },
+                enabled = !s.running
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (s.mode == Mode.PHONE) "Auto-iniciar al tener datos móviles (15 s)"
+                else "Auto-iniciar al conectar Wi-Fi (60 s)"
+            )
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -128,24 +142,24 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
             Button(
                 onClick = {
                     if (s.mode == Mode.PHONE) {
-                        val prep = VpnService.prepare(context)
-                        if (prep != null) {
-                            vm.setWaitingPermission(true)
-                            vpnPermissionLauncher.launch(prep)
+                        if (s.autoStart) {
+                            val prep = VpnService.prepare(context)
+                            if (prep != null) {
+                                vm.setWaitingPermission(true)
+                                vpnPermissionLauncher.launch(prep)
+                            } else {
+                                vm.armarAutoInicio()
+                            }
                         } else {
-                            vm.iniciar()
+                            pedirYArrancar()
                         }
                     } else {
-                        if (s.autoStartWifi) {
-                            vm.armarAutoInicioWifi()
-                        } else {
-                            vm.iniciar()
-                        }
+                        if (s.autoStart) vm.armarAutoInicio() else vm.iniciar()
                     }
                 },
                 enabled = !s.running && !s.waitingVpnPermission,
                 modifier = Modifier.weight(1f)
-            ) { Text(if (s.waitingVpnPermission) "Permiso..." else "Iniciar") }
+            ) { Text(if (s.waitingVpnPermission) "Permiso..." else if (s.autoStart) "Armar" else "Iniciar") }
 
             OutlinedButton(
                 onClick = vm::detener,

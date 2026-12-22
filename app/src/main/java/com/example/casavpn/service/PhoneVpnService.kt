@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.example.casavpn.bridge.NetAutoStartHelper
 import com.example.casavpn.bridge.TunPacketProxy
 import com.example.casavpn.bridge.WebRtcBridge
 
@@ -20,6 +21,7 @@ class PhoneVpnService : VpnService() {
     companion object {
         const val ACTION_START = "phone.START"
         const val ACTION_STOP = "phone.STOP"
+        const val ACTION_ARM = "phone.ARM"
         const val EXTRA_ROOM = "room"
         @Volatile var status: String = "Detenido"
         @Volatile var isRunning: Boolean = false
@@ -29,20 +31,57 @@ class PhoneVpnService : VpnService() {
     private var proxy: TunPacketProxy? = null
     private var vpnInterface: ParcelFileDescriptor? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var netHelper: NetAutoStartHelper? = null
+    private var currentRoom: String = "micasa-1234"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val room = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
+                currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
                 isRunning = true
                 status = "Iniciando Celular..."
                 startForegroundCompat("Iniciando Celular...")
                 acquireWakeLock()
-                startTunnel(room)
+                startTunnel(currentRoom)
+            }
+            ACTION_ARM -> {
+                currentRoom = intent.getStringExtra(EXTRA_ROOM) ?: "micasa-1234"
+                if (prepare(this) != null) {
+                    isRunning = false
+                    status = "Falta permiso VPN: abre la app y pulsa Iniciar una vez"
+                } else {
+                    isRunning = true
+                    startForegroundCompat("Esperando datos móviles...")
+                    acquireWakeLock()
+                    armNetAutoStart()
+                }
             }
             ACTION_STOP -> stopTunnelAndSelf()
         }
         return START_STICKY
+    }
+
+    private fun armNetAutoStart() {
+        try {
+            cleanupTunnelOnly()
+            netHelper?.stop()
+            netHelper = NetAutoStartHelper(
+                context = this,
+                requireSsid = false,
+                targetSsid = "",
+                delayMillis = 15_000L,
+                onReadyToStart = {
+                    try {
+                        if (isRunning) startTunnel(currentRoom)
+                    } catch (t: Throwable) {
+                        status = "Error auto-inicio: ${t.message ?: t.javaClass.simpleName}"
+                    }
+                },
+                onStatus = { s -> status = s }
+            ).also { it.start() }
+        } catch (t: Throwable) {
+            status = "Error red auto: ${t.message ?: t.javaClass.simpleName}"
+        }
     }
 
     private fun startTunnel(room: String) {
@@ -71,9 +110,7 @@ class PhoneVpnService : VpnService() {
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("8.8.8.8")
                 .setBlocking(true)
-            try {
-                builder.addDisallowedApplication(packageName)
-            } catch (_: Exception) {}
+            try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
             val pfd = builder.establish() ?: run {
                 status = "VpnService.establish() devolvió null"
                 return
@@ -98,6 +135,8 @@ class PhoneVpnService : VpnService() {
     }
 
     private fun stopTunnelAndSelf() {
+        try { netHelper?.stop() } catch (_: Exception) {}
+        netHelper = null
         cleanupTunnelOnly()
         releaseWakeLock()
         status = "Detenido"
@@ -128,10 +167,7 @@ class PhoneVpnService : VpnService() {
     private fun startForegroundCompat(text: String) {
         val notif = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceCompat.startForeground(
-                this, 1, notif,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            ServiceCompat.startForeground(this, 1, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(1, notif)
         }

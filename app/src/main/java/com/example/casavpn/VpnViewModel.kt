@@ -2,8 +2,8 @@ package com.example.casavpn
 
 import android.app.Application
 import android.content.Intent
-import androidx.lifecycle.AndroidViewModel
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.casavpn.service.PhoneVpnService
 import com.example.casavpn.service.TabletHomeService
@@ -19,7 +19,7 @@ data class UiState(
     val mode: Mode = Mode.TABLET,
     val room: String = "micasa-1234",
     val wifiSsid: String = "MiCasa",
-    val autoStartWifi: Boolean = false,
+    val autoStart: Boolean = false,
     val running: Boolean = false,
     val waitingVpnPermission: Boolean = false,
     val status: String = "Listo"
@@ -43,8 +43,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         if (!_state.value.running) _state.value = _state.value.copy(wifiSsid = s)
     }
 
-    fun setAutoStartWifi(enabled: Boolean) {
-        if (!_state.value.running) _state.value = _state.value.copy(autoStartWifi = enabled)
+    fun setAutoStart(enabled: Boolean) {
+        if (!_state.value.running) _state.value = _state.value.copy(autoStart = enabled)
     }
 
     fun setWaitingPermission(waiting: Boolean) {
@@ -61,46 +61,48 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val ctx = getApplication<Application>()
-
-        _state.value = s.copy(
-            running = true,
-            waitingVpnPermission = false,
-            status = "Iniciando..."
-        )
-
-        if (s.mode == Mode.PHONE) {
-            val intent = Intent(ctx, PhoneVpnService::class.java).apply {
+        _state.value = s.copy(running = true, waitingVpnPermission = false, status = "Iniciando...")
+        val intent = if (s.mode == Mode.PHONE) {
+            Intent(ctx, PhoneVpnService::class.java).apply {
                 action = PhoneVpnService.ACTION_START
                 putExtra(PhoneVpnService.EXTRA_ROOM, s.room)
             }
-            ContextCompat.startForegroundService(ctx, intent)
         } else {
-            val intent = Intent(ctx, TabletHomeService::class.java).apply {
+            Intent(ctx, TabletHomeService::class.java).apply {
                 action = TabletHomeService.ACTION_START
                 putExtra(TabletHomeService.EXTRA_ROOM, s.room)
             }
-            ContextCompat.startForegroundService(ctx, intent)
         }
-
+        ContextCompat.startForegroundService(ctx, intent)
         observeService()
     }
 
-    fun armarAutoInicioWifi() {
+    fun armarAutoInicio() {
         val s = _state.value
-        if (s.room.isBlank() || s.wifiSsid.isBlank()) {
-            _state.value = s.copy(status = "Completa sala y SSID del Wi-Fi")
+        if (s.room.isBlank()) {
+            _state.value = s.copy(status = "El código de sala no puede estar vacío")
+            return
+        }
+        if (s.mode == Mode.TABLET && s.wifiSsid.isBlank()) {
+            _state.value = s.copy(status = "Completa el SSID del Wi-Fi de casa")
             return
         }
         val ctx = getApplication<Application>()
         _state.value = s.copy(
-            mode = Mode.TABLET,
             running = true,
-            status = "Esperando Wi-Fi «${s.wifiSsid}»..."
+            status = if (s.mode == Mode.PHONE) "Esperando datos móviles..." else "Esperando Wi-Fi «${s.wifiSsid}»..."
         )
-        val intent = Intent(ctx, TabletHomeService::class.java).apply {
-            action = TabletHomeService.ACTION_ARM_WIFI
-            putExtra(TabletHomeService.EXTRA_ROOM, s.room)
-            putExtra(TabletHomeService.EXTRA_WIFI_SSID, s.wifiSsid)
+        val intent = if (s.mode == Mode.PHONE) {
+            Intent(ctx, PhoneVpnService::class.java).apply {
+                action = PhoneVpnService.ACTION_ARM
+                putExtra(PhoneVpnService.EXTRA_ROOM, s.room)
+            }
+        } else {
+            Intent(ctx, TabletHomeService::class.java).apply {
+                action = TabletHomeService.ACTION_ARM_WIFI
+                putExtra(TabletHomeService.EXTRA_ROOM, s.room)
+                putExtra(TabletHomeService.EXTRA_WIFI_SSID, s.wifiSsid)
+            }
         }
         ContextCompat.startForegroundService(ctx, intent)
         observeService()
@@ -124,7 +126,6 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (runningSvc || st != "Detenido") seenActive = true
                 _state.value = _state.value.copy(status = st)
-
                 if (seenActive && !runningSvc && st == "Detenido") {
                     _state.value = _state.value.copy(running = false)
                     break
@@ -147,10 +148,6 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             Intent(ctx, TabletHomeService::class.java).apply { action = TabletHomeService.ACTION_STOP }
         }
         ctx.startService(intent)
-        _state.value = s.copy(
-            running = false,
-            waitingVpnPermission = false,
-            status = "Detenido"
-        )
+        _state.value = s.copy(running = false, waitingVpnPermission = false, status = "Detenido")
     }
 }
