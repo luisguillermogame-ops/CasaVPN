@@ -125,7 +125,6 @@ class WebRtcBridge(
         val init = DataChannel.Init().apply {
             ordered = true
             maxRetransmits = -1
-            maxPacketLifeTime = -1
         }
         dataChannel = pc?.createDataChannel("tun", init)
         attachChannel(dataChannel)
