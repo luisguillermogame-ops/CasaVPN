@@ -168,7 +168,7 @@ class TunPacketProxy(
         writeInt(tcp, 8, st.ackNum)
         tcp[12] = 0x50
         tcp[13] = flags.toByte()
-        tcp[14] = 0xFF; tcp[15] = 0xFF // ventana amplia
+        tcp[14] = (-1).toByte(); tcp[15] = (-1).toByte() // ventana amplia
         val checksum = tcpChecksum(st.destIp, clientIp, tcp)
         tcp[16] = ((checksum shr 8) and 0xFF).toByte()
         tcp[17] = (checksum and 0xFF).toByte()
@@ -190,7 +190,7 @@ class TunPacketProxy(
             writeInt(tcp, 8, st.ackNum)
             tcp[12] = 0x50
             tcp[13] = 0x18 // PSH + ACK
-            tcp[14] = 0xFF; tcp[15] = 0xFF
+            tcp[14] = (-1).toByte(); tcp[15] = (-1).toByte()
             System.arraycopy(chunk, 0, tcp, 20, chunk.size)
             val checksum = tcpChecksum(st.destIp, clientIp, tcp)
             tcp[16] = ((checksum shr 8) and 0xFF).toByte()
