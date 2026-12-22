@@ -3,6 +3,7 @@ package com.example.casavpn
 import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewModelScope
 import com.example.casavpn.service.PhoneVpnService
 import com.example.casavpn.service.TabletHomeService
@@ -72,13 +73,13 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 action = PhoneVpnService.ACTION_START
                 putExtra(PhoneVpnService.EXTRA_ROOM, s.room)
             }
-            ctx.startForegroundService(intent)
+            ContextCompat.startForegroundService(ctx, intent)
         } else {
             val intent = Intent(ctx, TabletHomeService::class.java).apply {
                 action = TabletHomeService.ACTION_START
                 putExtra(TabletHomeService.EXTRA_ROOM, s.room)
             }
-            ctx.startForegroundService(intent)
+            ContextCompat.startForegroundService(ctx, intent)
         }
 
         observeService()
@@ -101,7 +102,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             putExtra(TabletHomeService.EXTRA_ROOM, s.room)
             putExtra(TabletHomeService.EXTRA_WIFI_SSID, s.wifiSsid)
         }
-        ctx.startForegroundService(intent)
+        ContextCompat.startForegroundService(ctx, intent)
         observeService()
     }
 
