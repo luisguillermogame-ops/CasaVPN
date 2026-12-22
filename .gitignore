@@ -14,3 +14,11 @@ captures/
 *.class
 *.jks
 *.keystore
+release.jks
+release.b64
+local.properties
+.gradle/
+build/
+app/build/
+*.iml
+.idea/
