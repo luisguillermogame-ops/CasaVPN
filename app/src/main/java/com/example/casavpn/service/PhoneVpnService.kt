@@ -105,7 +105,7 @@ class PhoneVpnService : VpnService() {
             if (vpnInterface != null) return
             val builder = Builder()
                 .setSession("CasaVPN")
-                .setMtu(1500)
+                .setMtu(1280)
                 .addAddress("10.0.0.2", 32)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("8.8.8.8")
@@ -143,6 +143,11 @@ class PhoneVpnService : VpnService() {
         isRunning = false
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         stopSelf()
+    }
+
+    override fun onRevoke() {
+        stopTunnelAndSelf()
+        super.onRevoke()
     }
 
     override fun onDestroy() {

@@ -274,6 +274,8 @@ class WebRtcBridge(
         try { pc?.close() } catch (_: Throwable) {}
         try { factory?.dispose() } catch (_: Throwable) {}
         try { signal.close() } catch (_: Throwable) {}
+        try { rxAccumulator.reset() } catch (_: Throwable) {}
+        offerSent.set(false)
         try { executor.shutdownNow() } catch (_: Throwable) {}
     }
 
