@@ -3,20 +3,11 @@ package com.example.casavpn.bridge
 import android.content.Context
 import android.util.Log
 import org.json.JSONObject
-import org.webrtc.DataChannel
-import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
-import org.webrtc.IceCandidate
-import org.webrtc.MediaConstraints
-import org.webrtc.MediaStream
-import org.webrtc.PeerConnection
-import org.webrtc.PeerConnectionFactory
-import org.webrtc.RtpReceiver
-import org.webrtc.RtpTransceiver
-import org.webrtc.SdpObserver
-import org.webrtc.SessionDescription
+import org.webrtc.*
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WebRtcBridge(
     private val context: Context,
@@ -27,10 +18,13 @@ class WebRtcBridge(
     private val onStatus: (String) -> Unit
 ) {
     private val tag = "WebRtcBridge"
+    private val executor = Executors.newSingleThreadExecutor()
+    private val initialized = AtomicBoolean(false)
+    private val offerSent = AtomicBoolean(false)
+
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
     private var dataChannel: DataChannel? = null
-    private var offerSent = false
     private val rxAccumulator = ByteArrayOutputStream()
 
     private val signal = SignalClient(
@@ -39,31 +33,41 @@ class WebRtcBridge(
     ) { msg -> handleSignal(msg) }
 
     fun start() {
-        initWebRtc()
-        signal.connect(
-            onReady = {
-                onStatus("MQTT conectado. Buscando par...")
-                signal.send(JSONObject().put("type", "ready"))
-                if (isInitiator) {
-                    Thread {
-                        Thread.sleep(1500)
-                        if (!offerSent) createOffer()
-                    }.start()
-                }
-            },
-            onError = { onStatus(it) }
-        )
+        executor.execute {
+            initWebRtc()
+            onStatus("Conectando señalización MQTT...")
+            signal.connect(
+                onReady = {
+                    onStatus("MQTT conectado y suscrito. Buscando par...")
+                    signal.send(JSONObject().put("type", "ready"))
+                    if (isInitiator) {
+                        executor.execute {
+                            try {
+                                Thread.sleep(2000)
+                                if (!offerSent.get()) createOffer()
+                            } catch (_: InterruptedException) {}
+                        }
+                    }
+                },
+                onError = { err -> onStatus(err) }
+            )
+        }
     }
 
     private fun initWebRtc() {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context)
-                .createInitializationOptions()
-        )
-        factory = PeerConnectionFactory.builder()
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
-            .createPeerConnectionFactory()
+        if (initialized.compareAndSet(false, true)) {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context)
+                    .createInitializationOptions()
+            )
+        }
+        if (factory == null) {
+            factory = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(null, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(null))
+                .createPeerConnectionFactory()
+        }
+        if (pc != null) return
 
         val iceServers = listOf(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302")
@@ -120,27 +124,29 @@ class WebRtcBridge(
     }
 
     private fun createOffer() {
-        if (offerSent) return
-        offerSent = true
-        val init = DataChannel.Init().apply {
-            ordered = true
-            maxRetransmits = -1
-        }
-        dataChannel = pc?.createDataChannel("tun", init)
-        attachChannel(dataChannel)
-
-        pc?.createOffer(object : SdpObserverAdapter() {
-            override fun onCreateSuccess(desc: SessionDescription?) {
-                desc ?: return
-                pc?.setLocalDescription(SdpObserverAdapter(), desc)
-                val j = JSONObject().apply {
-                    put("type", "offer")
-                    put("sdp", desc.description)
-                }
-                signal.send(j)
-                onStatus("Oferta enviada, esperando respuesta...")
+        if (offerSent.get()) return
+        offerSent.set(true)
+        executor.execute {
+            val init = DataChannel.Init().apply {
+                ordered = true
+                maxRetransmits = -1
             }
-        }, MediaConstraints())
+            dataChannel = pc?.createDataChannel("tun", init)
+            attachChannel(dataChannel)
+
+            pc?.createOffer(object : SdpObserverAdapter() {
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    desc ?: return
+                    pc?.setLocalDescription(SdpObserverAdapter(), desc)
+                    val j = JSONObject().apply {
+                        put("type", "offer")
+                        put("sdp", desc.description)
+                    }
+                    signal.send(j)
+                    onStatus("Oferta enviada, esperando respuesta...")
+                }
+            }, MediaConstraints())
+        }
     }
 
     private fun attachChannel(channel: DataChannel?) {
@@ -169,8 +175,8 @@ class WebRtcBridge(
         val data = rxAccumulator.toByteArray()
         if (data.size < 7) return
         val buf = ByteBuffer.wrap(data)
-        val type = buf.get().toInt()
-        val streamId = buf.int
+        buf.get()
+        buf.int
         val len = buf.short.toInt() and 0xFFFF
         val total = 7 + len
         if (data.size < total) return
@@ -185,38 +191,44 @@ class WebRtcBridge(
     }
 
     private fun handleSignal(msg: JSONObject) {
-        when (msg.optString("type")) {
-            "ready" -> {
-                if (isInitiator && !offerSent) createOffer()
-            }
-            "offer" -> {
-                val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
-                pc?.setRemoteDescription(SdpObserverAdapter(), sdp)
-                pc?.createAnswer(object : SdpObserverAdapter() {
-                    override fun onCreateSuccess(desc: SessionDescription?) {
-                        desc ?: return
-                        pc?.setLocalDescription(SdpObserverAdapter(), desc)
-                        val j = JSONObject().apply {
-                            put("type", "answer")
-                            put("sdp", desc.description)
-                        }
-                        signal.send(j)
-                        onStatus("Respuesta enviada")
+        executor.execute {
+            when (msg.optString("type")) {
+                "ready" -> {
+                    if (isInitiator && !offerSent.get()) {
+                        createOffer()
+                    } else if (!isInitiator) {
+                        onStatus("Celular listo. Esperando oferta...")
                     }
-                }, MediaConstraints())
-            }
-            "answer" -> {
-                val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
-                pc?.setRemoteDescription(SdpObserverAdapter(), sdp)
-                onStatus("Respuesta recibida")
-            }
-            "candidate" -> {
-                val cand = IceCandidate(
-                    msg.optString("sdpMid", "0"),
-                    msg.optInt("sdpMLineIndex", 0),
-                    msg.getString("candidate")
-                )
-                pc?.addIceCandidate(cand)
+                }
+                "offer" -> {
+                    val sdp = SessionDescription(SessionDescription.Type.OFFER, msg.getString("sdp"))
+                    pc?.setRemoteDescription(SdpObserverAdapter(), sdp)
+                    pc?.createAnswer(object : SdpObserverAdapter() {
+                        override fun onCreateSuccess(desc: SessionDescription?) {
+                            desc ?: return
+                            pc?.setLocalDescription(SdpObserverAdapter(), desc)
+                            val j = JSONObject().apply {
+                                put("type", "answer")
+                                put("sdp", desc.description)
+                            }
+                            signal.send(j)
+                            onStatus("Respuesta enviada")
+                        }
+                    }, MediaConstraints())
+                }
+                "answer" -> {
+                    val sdp = SessionDescription(SessionDescription.Type.ANSWER, msg.getString("sdp"))
+                    pc?.setRemoteDescription(SdpObserverAdapter(), sdp)
+                    onStatus("Respuesta recibida")
+                }
+                "candidate" -> {
+                    val cand = IceCandidate(
+                        msg.optString("sdpMid", "0"),
+                        msg.optInt("sdpMLineIndex", 0),
+                        msg.getString("candidate")
+                    )
+                    pc?.addIceCandidate(cand)
+                }
             }
         }
     }
@@ -239,6 +251,7 @@ class WebRtcBridge(
         try { pc?.close() } catch (_: Exception) {}
         try { factory?.dispose() } catch (_: Exception) {}
         signal.close()
+        executor.shutdownNow()
     }
 
     open class SdpObserverAdapter : SdpObserver {

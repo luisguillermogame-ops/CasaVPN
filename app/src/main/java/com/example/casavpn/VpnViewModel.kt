@@ -17,7 +17,10 @@ enum class Mode { TABLET, PHONE }
 data class UiState(
     val mode: Mode = Mode.TABLET,
     val room: String = "micasa-1234",
+    val wifiSsid: String = "MiCasa",
+    val autoStartWifi: Boolean = false,
     val running: Boolean = false,
+    val waitingVpnPermission: Boolean = false,
     val status: String = "Listo"
 )
 
@@ -26,15 +29,28 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     fun setMode(m: Mode) {
-        if (!_state.value.running) {
+        if (!_state.value.running && !_state.value.waitingVpnPermission) {
             _state.value = _state.value.copy(mode = m)
         }
     }
 
     fun setRoom(r: String) {
-        if (!_state.value.running) {
-            _state.value = _state.value.copy(room = r)
-        }
+        if (!_state.value.running) _state.value = _state.value.copy(room = r)
+    }
+
+    fun setWifiSsid(s: String) {
+        if (!_state.value.running) _state.value = _state.value.copy(wifiSsid = s)
+    }
+
+    fun setAutoStartWifi(enabled: Boolean) {
+        if (!_state.value.running) _state.value = _state.value.copy(autoStartWifi = enabled)
+    }
+
+    fun setWaitingPermission(waiting: Boolean) {
+        _state.value = _state.value.copy(
+            waitingVpnPermission = waiting,
+            status = if (waiting) "Solicitando permiso VPN..." else _state.value.status
+        )
     }
 
     fun iniciar() {
@@ -44,6 +60,12 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val ctx = getApplication<Application>()
+
+        _state.value = s.copy(
+            running = true,
+            waitingVpnPermission = false,
+            status = "Iniciando..."
+        )
 
         if (s.mode == Mode.PHONE) {
             val intent = Intent(ctx, PhoneVpnService::class.java).apply {
@@ -59,16 +81,54 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             ctx.startForegroundService(intent)
         }
 
-        _state.value = s.copy(running = true, status = "Iniciando...")
+        observeService()
+    }
+
+    fun armarAutoInicioWifi() {
+        val s = _state.value
+        if (s.room.isBlank() || s.wifiSsid.isBlank()) {
+            _state.value = s.copy(status = "Completa sala y SSID del Wi-Fi")
+            return
+        }
+        val ctx = getApplication<Application>()
+        _state.value = s.copy(
+            mode = Mode.TABLET,
+            running = true,
+            status = "Esperando Wi-Fi «${s.wifiSsid}»..."
+        )
+        val intent = Intent(ctx, TabletHomeService::class.java).apply {
+            action = TabletHomeService.ACTION_ARM_WIFI
+            putExtra(TabletHomeService.EXTRA_ROOM, s.room)
+            putExtra(TabletHomeService.EXTRA_WIFI_SSID, s.wifiSsid)
+        }
+        ctx.startForegroundService(intent)
+        observeService()
+    }
+
+    private fun observeService() {
         viewModelScope.launch {
+            val mode = _state.value.mode
+            var seenActive = false
+            var ticks = 0
             while (_state.value.running) {
-                val st = if (_state.value.mode == Mode.PHONE) {
-                    PhoneVpnService.status
+                ticks++
+                val runningSvc: Boolean
+                val st: String
+                if (mode == Mode.PHONE) {
+                    runningSvc = PhoneVpnService.isRunning
+                    st = PhoneVpnService.status
                 } else {
-                    TabletHomeService.status
+                    runningSvc = TabletHomeService.isRunning
+                    st = TabletHomeService.status
                 }
+                if (runningSvc || st != "Detenido") seenActive = true
                 _state.value = _state.value.copy(status = st)
-                if (st == "Detenido") {
+
+                if (seenActive && !runningSvc && st == "Detenido") {
+                    _state.value = _state.value.copy(running = false)
+                    break
+                }
+                if (ticks > 20 && !runningSvc && st == "Detenido") {
                     _state.value = _state.value.copy(running = false)
                     break
                 }
@@ -86,6 +146,10 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             Intent(ctx, TabletHomeService::class.java).apply { action = TabletHomeService.ACTION_STOP }
         }
         ctx.startService(intent)
-        _state.value = s.copy(running = false, status = "Detenido")
+        _state.value = s.copy(
+            running = false,
+            waitingVpnPermission = false,
+            status = "Detenido"
+        )
     }
 }

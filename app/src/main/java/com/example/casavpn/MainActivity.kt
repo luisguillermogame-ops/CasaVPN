@@ -1,31 +1,23 @@
 package com.example.casavpn
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -50,19 +42,26 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        vm.setWaitingPermission(false)
         if (result.resultCode == Activity.RESULT_OK) {
             vm.iniciar()
-        } else {
-            // Si el usuario niega el permiso, no arrancamos
-            vm.detener()
         }
     }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("CasaVPN", style = MaterialTheme.typography.headlineMedium)
 
@@ -72,13 +71,13 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
                 selected = s.mode == Mode.TABLET,
                 onClick = { vm.setMode(Mode.TABLET) },
                 label = { Text("Tablet (Casa)") },
-                enabled = !s.running
+                enabled = !s.running && !s.waitingVpnPermission
             )
             FilterChip(
                 selected = s.mode == Mode.PHONE,
                 onClick = { vm.setMode(Mode.PHONE) },
                 label = { Text("Celular (Fuera)") },
-                enabled = !s.running
+                enabled = !s.running && !s.waitingVpnPermission
             )
         }
 
@@ -90,6 +89,32 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
             singleLine = true,
             enabled = !s.running
         )
+
+        if (s.mode == Mode.TABLET) {
+            OutlinedTextField(
+                value = s.wifiSsid,
+                onValueChange = vm::setWifiSsid,
+                label = { Text("SSID Wi-Fi de casa (auto-inicio)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = !s.running
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = s.autoStartWifi,
+                    onCheckedChange = { checked ->
+                        vm.setAutoStartWifi(checked)
+                        if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    },
+                    enabled = !s.running
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Auto-iniciar al conectar Wi-Fi (60 s)")
+            }
+        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
@@ -105,17 +130,22 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
                     if (s.mode == Mode.PHONE) {
                         val prep = VpnService.prepare(context)
                         if (prep != null) {
+                            vm.setWaitingPermission(true)
                             vpnPermissionLauncher.launch(prep)
                         } else {
                             vm.iniciar()
                         }
                     } else {
-                        vm.iniciar()
+                        if (s.autoStartWifi) {
+                            vm.armarAutoInicioWifi()
+                        } else {
+                            vm.iniciar()
+                        }
                     }
                 },
-                enabled = !s.running,
+                enabled = !s.running && !s.waitingVpnPermission,
                 modifier = Modifier.weight(1f)
-            ) { Text("Iniciar") }
+            ) { Text(if (s.waitingVpnPermission) "Permiso..." else "Iniciar") }
 
             OutlinedButton(
                 onClick = vm::detener,
@@ -123,6 +153,18 @@ fun PantallaCasaVpn(vm: VpnViewModel = viewModel()) {
                 modifier = Modifier.weight(1f)
             ) { Text("Detener") }
         }
+
+        OutlinedButton(
+            onClick = {
+                try {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {}
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Desactivar optimización de batería") }
 
         Text(
             "1) En la tablet en casa elige «Tablet (Casa)» e Iniciar.\n" +
